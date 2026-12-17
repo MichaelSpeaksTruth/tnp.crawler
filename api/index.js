@@ -1,7 +1,21 @@
 import { loadSeenStore, getPersistenceMode } from '../lib/store.js';
 import { getISTTimeInfo } from '../lib/time.js';
+import checkHandler from './check.js';
 
 export default async function handler(req, res) {
+  const url = new URL(req.url || '/', 'http://localhost');
+
+  if (url.pathname === '/api/check') {
+    return checkHandler(req, res);
+  }
+
+  if (url.pathname !== '/' && url.pathname !== '/api/index') {
+    res.statusCode = 404;
+    res.setHeader('Content-Type', 'text/plain');
+    res.end('Not Found');
+    return;
+  }
+
   const ist = getISTTimeInfo();
   const store = await loadSeenStore();
   const persistenceMode = getPersistenceMode();
