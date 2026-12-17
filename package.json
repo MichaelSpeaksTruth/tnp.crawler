@@ -2,13 +2,13 @@
   "name": "bit-placement-crawler",
   "version": "1.0.0",
   "description": "Zero-DB real-time placement crawler for BIT Mesra with instant ntfy phone alerts",
-  "main": "server.js",
+  "main": "api/index.js",
   "type": "module",
   "engines": {
     "node": ">=20"
   },
   "scripts": {
-    "start": "node server.js",
+    "start": "node local-server.js",
     "check-now": "node crawler.js"
   },
   "dependencies": {
