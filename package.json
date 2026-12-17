@@ -4,6 +4,9 @@
   "description": "Zero-DB real-time placement crawler for BIT Mesra with instant ntfy phone alerts",
   "main": "server.js",
   "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "start": "node server.js",
     "check-now": "node crawler.js"

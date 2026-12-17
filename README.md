@@ -20,9 +20,9 @@ This project provides a universal, serverless monitoring engine that acts as a c
 
 ```text
 +-----------------------------------------------------------------------------------+
-|                           SCHEDULING LAYER (Zero Server)                          |
-|         GitHub Actions Cron (Every 3 Hours: 06:00 AM to 12:00 Midnight IST)       |
-|                 [Off-Hours: 12:00 Midnight to 06:00 AM IST Disabled]              |
+|                        SCHEDULING & TRIGGER LAYER (Serverless)                    |
+|         UptimeRobot HTTP Ping (Every 5 Minutes -> GET /api/check on Vercel)       |
+|         [Built-in Silence Hours: 01:00 AM to 04:00 AM IST Auto-Skipped]           |
 +------------------------------------------+----------------------------------------+
                                            |
                                            v
@@ -45,7 +45,7 @@ This project provides a universal, serverless monitoring engine that acts as a c
                                            v
 +-----------------------------------------------------------------------------------+
 |                        DEDUPLICATION AND STATE STORAGE                            |
-|   - Single-file State Ledger: seen_jobs.json (Tracked via automated Git commits)  |
+|   - Pluggable Ledger: Upstash Redis / Vercel KV, GitHub Gist, or seen_jobs.json   |
 |   - Historical Drive Seeding: Eliminates duplicate notifications across cycles   |
 +------------------------------------------+----------------------------------------+
                                            |
@@ -58,8 +58,12 @@ This project provides a universal, serverless monitoring engine that acts as a c
 +-----------------------------------------------------------------------------------+
 ```
 
-### 2.1. Zero Database Infrastructure
-Traditional scrapers require external database instances (PostgreSQL, MySQL, Redis) to record seen state. This engine utilizes an atomic, file-based ledger (`seen_jobs.json`). In scheduled cloud execution (GitHub Actions), state changes are committed and pushed back to the private repository automatically, ensuring zero hosting cost and zero database maintenance.
+### 2.1. Flexible Zero-Maintenance State Persistence
+The crawler deduplicates jobs and placement notices against a unified `{ jobs, notices }` ledger seeded from `seen_jobs.json`:
+- **Upstash Redis / Vercel KV** (`upstash` mode): When `UPSTASH_REDIS_REST_URL` + `UPSTASH_REDIS_REST_TOKEN` (or `KV_REST_API_*`) are set, state is persisted remotely across all serverless cold starts.
+- **GitHub Gist** (`gist` mode): When `GITHUB_TOKEN` + `GIST_ID` are set, `seen_jobs.json` is stored in a private Gist.
+- **Vercel `/tmp` Fallback** (`tmp-ephemeral` mode): If no external store is configured on Vercel, updates are cached in `/tmp/seen_jobs.json` (seeded from the bundled `seen_jobs.json`) without read-only filesystem errors.
+- **Local Mode** (`local` mode): When running locally via `npm start` or `npm run check-now`, state is read from and written directly to `seen_jobs.json`.
 
 ### 2.2. Lightweight Session Emulation
 Rather than spinning up resource-intensive headless browser runtimes (such as Chromium or Puppeteer, which consume 400 MB to 1 GB RAM and frequently crash on container free tiers), the engine performs pure HTTP session emulation with automated cookie persistence. A complete inspection cycle executes in under 3 seconds using less than 30 MB of system memory.
@@ -103,53 +107,47 @@ Deadlines in the format `DD/MM/YYYY` are parsed into UTC timestamps and compared
    - Permit lock-screen banners and sound.
    - Set battery management to **Unrestricted** to prevent the operating system from terminating background sync.
 
-### 4.2. Cloud Execution Setup (GitHub Actions)
+### 4.2. Cloud Execution Setup (Vercel + UptimeRobot)
 
-This is the recommended deployment method. It requires zero servers and costs zero dollars.
+This is the recommended deployment method. Vercel Hobby hosts the serverless scraper endpoints (`/` and `/api/check`), and UptimeRobot triggers checks every 5 minutes without hitting Vercel's Hobby cron limits.
 
-#### Step 1: Create a Private GitHub Repository
-1. Navigate to [github.com/new](https://github.com/new).
-2. Set the repository visibility to **Private** to ensure your credentials and state ledger remain strictly confidential.
-3. Push this codebase to your repository:
+#### Step 1: Push to a Private GitHub Repository
+1. Create a **Private** repository on GitHub (so your `seen_jobs.json` seed remains private).
+2. Push this codebase to `main`:
    ```bash
    git remote add origin https://github.com/YOUR_USERNAME/YOUR_REPO.git
    git branch -M main
    git push -u origin main
    ```
 
-#### Step 2: Configure Encrypted Secrets
-In your GitHub repository, navigate to **Settings > Secrets and variables > Actions**, and click **New repository secret**. Add the following four variables:
+#### Step 2: Import and Deploy on Vercel
+1. Go to [vercel.com/new](https://vercel.com/new) and import your repository.
+2. Keep **Root Directory** as `./` and **Application Preset** as `Node` (default **Build and Output Settings**).
+3. Expand **Environment Variables** and import or paste your `.env` file (`PORTAL_URL`, `LOGIN_ID`, `PASSWORD`, `GRADUATION_YEAR`, `WATCH_ROLES`, `NTFY_TOPIC`).
+   - *(Recommended for cold-start persistence)* Also add **Upstash Redis / Vercel KV** (`UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`) or **GitHub Gist** (`GITHUB_TOKEN`, `GIST_ID`), plus optional `CRON_SECRET`.
+4. Click **Deploy**. Your check endpoint will be:
+   ```text
+   https://<your-project-name>.vercel.app/api/check
+   ```
 
-| Secret Name | Description | Example |
-| :--- | :--- | :--- |
-| `LOGIN_ID` | Student Portal Login Identifier | `TPBIT-BTECH1017324` |
-| `PASSWORD` | Student Portal Account Password | `your_portal_password` |
-| `GRADUATION_YEAR` | Student Graduation Year | `2028` |
-| `NTFY_TOPIC` | Subscribed private ntfy channel identifier | `bit-placement-student-9821` |
+#### Step 3: Configure UptimeRobot (5-Minute Polling)
+1. In UptimeRobot, create a new **HTTP(s)** monitor.
+2. Set the **URL** to `https://<your-project-name>.vercel.app/api/check` (append `?secret=YOUR_CRON_SECRET` if you configured `CRON_SECRET`).
+3. Set **Monitoring Interval** to **5 minutes**.
+4. Save the monitor.
 
-#### Step 3: Verify Automated Workflow
-- Under the **Actions** tab of your repository, select **BIT Mesra Placement Monitor**.
-- Click **Run workflow** to initiate a manual verification cycle.
-- The runner will checkout the repository, execute the crawl cycle, notify your phone if active eligible jobs exist, and commit any state updates back to `seen_jobs.json`.
+*(Note: [.github/workflows/check-jobs.yml](.github/workflows/check-jobs.yml) has scheduled triggers disabled and remains available for manual `workflow_dispatch` runs only.)*
 
 ---
 
-## 5. Execution Schedules and Quota Consumption
+## 5. Execution Schedules and Silence Hours
 
-### 5.1. Active vs. Inactive Hours
-The workflow is configured to execute strictly during campus active hours to conserve runner minutes:
+### 5.1. Active vs. Silence Hours (IST)
+Because UptimeRobot's free tier pings continuously every 5 minutes, `/api/check` enforces silence hours in code using IST (`Asia/Kolkata`):
 
-- **Active Hours**: 06:00 AM to 12:00 Midnight Indian Standard Time (IST).
-- **Execution Interval**: Every 3 hours.
-- **Off-Hours Inactivity**: 12:00 Midnight to 06:00 AM IST. Zero executions occur during this period, and zero runner minutes are billed.
-
-### 5.2. Monthly Quota Utilization
-- Total executions per day: 7 runs.
-- Execution duration: ~20 seconds per run (billed as 1 minute).
-- Daily quota usage: 7 minutes / day.
-- Monthly quota usage: ~210 minutes / month.
-- GitHub Free Allowance: 2,000 minutes / month.
-- **Resource Utilization**: ~10.5% of free allocation.
+- **Active Window**: `04:00 AM` to `01:00 AM` IST — triggers a full portal check and sends `ntfy.sh` push alerts for new eligible drives and notices.
+- **Silence Window**: `01:00 AM` to `04:00 AM` IST — immediately returns HTTP `200 OK` (`{ "triggered": false, "skipped": true }`) without hitting the institutional portal, keeping UptimeRobot green.
+- **Manual Override**: Append `?force=true` to `/api/check` to run a manual check during silence hours.
 
 ---
 
@@ -183,9 +181,9 @@ npm start
 ```
 
 ### 6.3. Health and Webhook Endpoints
-When running `npm start`, the internal HTTP service exposes:
-- `GET /`: Returns service health, uptime, and count of tracked opportunities.
-- `GET /api/check`: Triggers an immediate scraping cycle. Ideal for integration with external monitoring systems (e.g., UptimeRobot).
+Both the Vercel serverless deployment and local `npm start` expose:
+- `GET /`: Returns service health, IST timestamp, silence-window status, active persistence mode, and counts of tracked opportunities and notices.
+- `GET /api/check` (also accepts `HEAD` and `POST`): Triggers an immediate scraping cycle unless `01:00 – 04:00 IST` silence hours are active (override with `?force=true`). Ideal for UptimeRobot 5-minute monitoring.
 
 ---
 
@@ -206,7 +204,7 @@ To adapt this framework for another university placement portal:
 ## 8. Security and Compliance
 
 - **No Credential Exposure**: Credentials are never hardcoded or committed to git. They are managed exclusively through environment variables or GitHub encrypted secrets.
-- **Respectful Crawling**: The engine executes with controlled intervals (3 hours in production, 10 minutes in local mode) and completes its inspection in under 3 seconds, generating negligible load on institutional infrastructure.
+- **Respectful Crawling**: The engine completes its inspection in a few seconds, automatically pauses during `01:00 – 04:00 IST` silence hours, and skips already-evaluated listings via the deduplication ledger.
 - **Sanitized State Storage**: `seen_jobs.json` records only public identifiers, company titles, and review timestamps. No personal student records or passwords are saved to disk.
 
 ---
