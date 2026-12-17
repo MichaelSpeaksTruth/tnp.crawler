@@ -1,7 +1,6 @@
 import { runScraper } from '../crawler.js';
 import { getPersistenceMode } from '../lib/store.js';
 import { getISTTimeInfo } from '../lib/time.js';
-import { isEmailConfigured } from '../lib/notify.js';
 
 function sendJson(res, statusCode, payload, isHead = false) {
   res.statusCode = statusCode;
@@ -39,7 +38,6 @@ export default async function handler(req, res) {
       scheduleMode: '24x7-uniform',
       istTime: ist.formatted,
       persistenceMode,
-      emailConfigured: isEmailConfigured(),
       timestamp: new Date().toISOString(),
       result,
     },

@@ -146,7 +146,7 @@ This is the recommended deployment method. Vercel Hobby hosts the serverless scr
 UptimeRobot triggers `/api/check` uniformly **24/7 every 10 minutes** (no overnight silence gap), using a `LOOKBACK_MINUTES=15` overlap window to prevent missed postings from cron jitter:
 
 - **New Eligible Job Alert (`Starts From`)**: Fires when an eligible drive's `Starts From` timestamp (`DD-MM-YYYY [HH:MM AM/PM]` IST) falls within `[now - 15m, now]`.
-- **Pre-Deadline Confirmation (`Ends On - 4h`)**: Fires once when an active eligible drive enters `[Ends On - 4h, Ends On - 3h45m]`, sending an `"Applied ???"` confirmation via **ntfy.sh** and **Email** (when Gmail/SMTP or Resend credentials are configured).
+- **Pre-Deadline Confirmation (`Ends On - 4h`)**: Fires once when an active eligible drive enters `[Ends On - 4h, Ends On - 3h45m]`, sending an `"Applied ???"` push notification via **ntfy.sh**.
 
 ---
 
@@ -181,7 +181,7 @@ npm start
 
 ### 6.3. Health and Webhook Endpoints
 Both the Vercel serverless deployment and local `npm start` expose:
-- `GET /`: Returns service health, IST timestamp, schedule mode, active persistence mode, email status, and counts of tracked opportunities and notices.
+- `GET /`: Returns service health, IST timestamp, schedule mode, active persistence mode, and counts of tracked opportunities and notices.
 - `GET /api/check` (also accepts `HEAD` and `POST`): Triggers an immediate 24/7 scraping cycle. Ideal for UptimeRobot 10-minute monitoring.
 
 ---

@@ -3,7 +3,6 @@ import dotenv from 'dotenv';
 import { runScraper } from './crawler.js';
 import { loadSeenStore, getPersistenceMode } from './lib/store.js';
 import { getISTTimeInfo } from './lib/time.js';
-import { isEmailConfigured } from './lib/notify.js';
 
 dotenv.config();
 
@@ -67,7 +66,6 @@ const server = http.createServer(async (req, res) => {
       intervalMinutes: INTERVAL_MIN,
       istTime: ist.formatted,
       persistenceMode: getPersistenceMode(),
-      emailConfigured: isEmailConfigured(),
       lastRunTime,
       trackedOpportunitiesCount: Object.keys(store.jobs || {}).length,
       trackedNoticesCount: Object.keys(store.notices || {}).length,

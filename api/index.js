@@ -1,6 +1,5 @@
 import { loadSeenStore, getPersistenceMode } from '../lib/store.js';
 import { getISTTimeInfo } from '../lib/time.js';
-import { isEmailConfigured } from '../lib/notify.js';
 import checkHandler from './check.js';
 
 export default async function handler(req, res) {
@@ -35,7 +34,6 @@ export default async function handler(req, res) {
         reminderBeforeEndHours: parseFloat(process.env.REMINDER_BEFORE_END_HOURS || '4'),
         istTime: ist.formatted,
         persistenceMode,
-        emailConfigured: isEmailConfigured(),
         trackedOpportunitiesCount: Object.keys(store.jobs || {}).length,
         trackedNoticesCount: Object.keys(store.notices || {}).length,
         endpoints: {

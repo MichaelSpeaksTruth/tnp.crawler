@@ -6,7 +6,7 @@ import dotenv from 'dotenv';
 import { pathToFileURL } from 'url';
 import { loadSeenStore, saveSeenStore, getPersistenceMode } from './lib/store.js';
 import { floorToMinute, formatIST, parsePortalDate, parsePortalDateTime } from './lib/time.js';
-import { sendDualAlert, sendNtfyAlert } from './lib/notify.js';
+import { sendNtfyAlert } from './lib/notify.js';
 
 dotenv.config();
 
@@ -326,11 +326,10 @@ export async function runScraper({ now = new Date() } = {}) {
         newEligibleJobs.push(jobData);
         markJob(jobId, { ...jobData, notifiedNew: true, notifiedNewAt: now.toISOString() });
 
-        await sendDualAlert({
+        await sendNtfyAlert({
           ntfyTopic: cfg.ntfyTopic,
           portalUrl: cfg.portalUrl,
           title: `Active ${roleType} Opening: ${company}`,
-          emailSubject: `[New ${roleType} Eligible Job] ${company}`,
           message: [
             `Company: ${company}`,
             designation ? `Role: ${designation}` : null,
@@ -351,11 +350,10 @@ export async function runScraper({ now = new Date() } = {}) {
         remindedJobs.push(jobData);
         markJob(jobId, { ...jobData, reminded4h: true, reminded4hAt: now.toISOString() });
 
-        await sendDualAlert({
+        await sendNtfyAlert({
           ntfyTopic: cfg.ntfyTopic,
           portalUrl: cfg.portalUrl,
           title: `Applied ??? ${company} closes in ~${cfg.reminderBeforeEndHours}h`,
-          emailSubject: `[Applied ???] ${company} (${roleType}) closes in ~${cfg.reminderBeforeEndHours} hours`,
           message: [
             `Confirmation Check: Have you applied to ${company}?`,
             designation ? `Role: ${designation}` : null,
