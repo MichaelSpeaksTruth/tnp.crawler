@@ -3,6 +3,7 @@ import dotenv from 'dotenv';
 import { runScraper } from './crawler.js';
 import { loadSeenStore, getPersistenceMode } from './lib/store.js';
 import { getISTTimeInfo } from './lib/time.js';
+import { isEmailConfigured } from './lib/notify.js';
 
 dotenv.config();
 
@@ -13,13 +14,7 @@ let lastRunTime = null;
 let lastResult = null;
 let isRunning = false;
 
-async function triggerScraper({ force = false } = {}) {
-  const ist = getISTTimeInfo();
-  if (!force && ist.inSilenceHours) {
-    console.log(`[MONITOR] Silence hours active (${ist.formatted}). Skipping.`);
-    return { skipped: true, reason: 'Silence hours active (01:00 - 04:00 IST)', istTime: ist.formatted };
-  }
-
+async function triggerScraper() {
   if (isRunning) {
     console.log('[MONITOR] Previous scraping cycle is still in progress. Skipping.');
     return { status: 'already_running' };
@@ -37,8 +32,8 @@ async function triggerScraper({ force = false } = {}) {
   return lastResult;
 }
 
-// Background Timer for automated local polling
-console.log(`[SERVICE] Scheduled background execution interval: ${INTERVAL_MIN} minutes.`);
+// Background Timer for 24/7 automated local polling
+console.log(`[SERVICE] Scheduled 24/7 background execution interval: ${INTERVAL_MIN} minutes.`);
 setInterval(() => triggerScraper(), INTERVAL_MIN * 60 * 1000);
 
 // Initial execution after startup
@@ -48,13 +43,12 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host}`);
 
   if (url.pathname === '/api/check') {
-    const force = url.searchParams.get('force') === 'true';
     console.log('[WEBHOOK] Inbound check trigger received at /api/check.');
-    const result = await triggerScraper({ force });
+    const result = await triggerScraper();
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({
-      triggered: !result.skipped,
-      skipped: Boolean(result.skipped),
+      triggered: true,
+      scheduleMode: '24x7-uniform',
       timestamp: new Date().toISOString(),
       result,
     }));
@@ -69,11 +63,11 @@ const server = http.createServer(async (req, res) => {
     res.end(JSON.stringify({
       service: 'BIT Mesra Placement Monitor',
       status: 'healthy',
+      scheduleMode: '24x7-uniform',
       intervalMinutes: INTERVAL_MIN,
-      silenceWindowIST: '01:00 - 04:00 IST',
-      inSilenceHours: ist.inSilenceHours,
       istTime: ist.formatted,
       persistenceMode: getPersistenceMode(),
+      emailConfigured: isEmailConfigured(),
       lastRunTime,
       trackedOpportunitiesCount: Object.keys(store.jobs || {}).length,
       trackedNoticesCount: Object.keys(store.notices || {}).length,

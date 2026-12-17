@@ -5,7 +5,8 @@ import { CookieJar } from 'tough-cookie';
 import dotenv from 'dotenv';
 import { pathToFileURL } from 'url';
 import { loadSeenStore, saveSeenStore, getPersistenceMode } from './lib/store.js';
-import { parsePortalDate } from './lib/time.js';
+import { floorToMinute, formatIST, parsePortalDate, parsePortalDateTime } from './lib/time.js';
+import { sendDualAlert, sendNtfyAlert } from './lib/notify.js';
 
 dotenv.config();
 
@@ -20,30 +21,9 @@ function getConfig() {
       .map(r => r.trim().toUpperCase())
       .filter(Boolean),
     ntfyTopic: process.env.NTFY_TOPIC || 'bit-placement-anurag-9281',
+    lookbackMinutes: parseInt(process.env.LOOKBACK_MINUTES || '15', 10),
+    reminderBeforeEndHours: parseFloat(process.env.REMINDER_BEFORE_END_HOURS || '4'),
   };
-}
-
-function sanitizeHeaderValue(value) {
-  return String(value || '').replace(/[\r\n]+/g, ' ').trim();
-}
-
-async function sendNtfyAlert({ ntfyTopic, portalUrl, title, message, url, priority = '5' }) {
-  const ntfyUrl = `https://ntfy.sh/${ntfyTopic}`;
-  const targetUrl = url || portalUrl;
-  try {
-    await axios.post(ntfyUrl, message, {
-      headers: {
-        'Title': sanitizeHeaderValue(title),
-        'Priority': String(priority),
-        'Click': targetUrl,
-        'Actions': `view, Open Portal, ${targetUrl}`,
-      },
-      timeout: 10000,
-    });
-    console.log(`[NTFY] Notification delivered: "${title}"`);
-  } catch (err) {
-    console.error('[NTFY] Delivery failed:', err.message);
-  }
 }
 
 function detectRoleType(text) {
@@ -80,18 +60,53 @@ function isDriveStrictlyEligibleForBatch(roleType, pageText, formTitle, userGrad
   return false;
 }
 
-export async function runScraper() {
+/**
+ * Evaluates whether an eligible job is newly posted (Starts From within lookback window)
+ * and/or due for its pre-deadline confirmation alert (Ends On - reminderHours).
+ */
+export function evaluateJobTiming({
+  startsAt,
+  endsAt,
+  now = new Date(),
+  lookbackMinutes = 15,
+  reminderHours = 4,
+  existingRecord = null,
+}) {
+  const isExpired = Boolean(endsAt && now > endsAt);
+  const windowStart = new Date(floorToMinute(now).getTime() - lookbackMinutes * 60 * 1000);
+
+  const shouldAlertNew =
+    !isExpired &&
+    Boolean(startsAt) &&
+    startsAt >= windowStart &&
+    startsAt <= now &&
+    !existingRecord?.notifiedNew;
+
+  const remindAt = endsAt ? new Date(endsAt.getTime() - reminderHours * 60 * 60 * 1000) : null;
+  const remindWindowEnd = remindAt ? new Date(remindAt.getTime() + lookbackMinutes * 60 * 1000) : null;
+
+  const shouldRemindDeadline =
+    !isExpired &&
+    Boolean(remindAt) &&
+    now >= remindAt &&
+    now <= remindWindowEnd &&
+    !existingRecord?.reminded4h;
+
+  return { isExpired, shouldAlertNew, shouldRemindDeadline, windowStart, remindAt, remindWindowEnd };
+}
+
+export async function runScraper({ now = new Date() } = {}) {
   const cfg = getConfig();
   const persistenceMode = getPersistenceMode();
 
   console.log(`\n======================================================`);
-  console.log(`[${new Date().toISOString()}] Running Placement Monitor Cycle`);
-  console.log(`Graduation Batch: ${cfg.graduationYear} | Monitored Roles: ${cfg.watchRoles.join(', ')} | Store: ${persistenceMode}`);
+  console.log(`[${formatIST(now)}] Running 24/7 Placement Monitor Cycle`);
+  console.log(`Batch: ${cfg.graduationYear} | Roles: ${cfg.watchRoles.join(', ')} | Lookback: ${cfg.lookbackMinutes}m | Store: ${persistenceMode}`);
   console.log(`======================================================`);
 
   if (!cfg.loginId || !cfg.password) {
     console.error('[ERROR] Missing LOGIN_ID or PASSWORD in environment configuration.');
-    return { success: false, error: 'Missing credentials' };
+    return { success: false, error: 'Missing credentials', persistenceMode };
   }
 
   const jar = new CookieJar();
@@ -113,8 +128,9 @@ export async function runScraper() {
   const store = await loadSeenStore();
   let storeDirty = false;
 
-  const markJobSeen = (jobId, jobData) => {
+  const markJob = (jobId, jobData) => {
     store.jobs[jobId] = {
+      ...(store.jobs[jobId] || {}),
       recordedAt: new Date().toISOString(),
       ...jobData,
     };
@@ -200,8 +216,8 @@ export async function runScraper() {
     const rows = $jobs('#job-listings tbody tr');
     console.log(`[JOBS] Total openings listed: ${rows.length}`);
 
-    const now = new Date();
     const newEligibleJobs = [];
+    const remindedJobs = [];
 
     for (let i = 0; i < rows.length; i++) {
       const tr = rows.eq(i);
@@ -213,25 +229,27 @@ export async function runScraper() {
       if (!company || !relInfoLink) continue;
 
       const jobId = relInfoLink.split('/').pop();
+      const existing = store.jobs[jobId];
 
-      if (store.jobs[jobId]) {
+      // Skip jobs already permanently filtered out or already reminded 4h before deadline
+      if (existing?.skipped || existing?.expired || existing?.reminded4h) {
         continue;
       }
 
-      // 1. STRICT PORTAL ELIGIBILITY GATE
+      // 1. STRICT PORTAL ELIGIBILITY GATE (Only companies in your #eligibleModal list)
       const isOfficiallyEligible = officiallyEligibleCompanies.some(e =>
         company.toLowerCase().includes(e) || e.includes(company.toLowerCase())
       );
 
       if (!isOfficiallyEligible) {
-        markJobSeen(jobId, { company, isOfficiallyEligible: false, skipped: true });
+        markJob(jobId, { company, isOfficiallyEligible: false, skipped: true });
         continue;
       }
 
-      // 2. DEADLINE FILTER
-      const deadlineDate = parsePortalDate(deadlineStr);
-      if (deadlineDate && deadlineDate < now) {
-        markJobSeen(jobId, { company, deadline: deadlineStr, expired: true });
+      // 2. DATE-LEVEL DEADLINE PRE-FILTER
+      const fallbackDeadlineDate = parsePortalDate(deadlineStr);
+      if (fallbackDeadlineDate && fallbackDeadlineDate < now) {
+        markJob(jobId, { company, deadline: deadlineStr, expired: true });
         continue;
       }
 
@@ -260,54 +278,108 @@ export async function runScraper() {
         if (ctcMatch) ctcOrStipend = ctcMatch[0].trim();
       } catch (e) {
         console.error(`[WARNING] Failed to fetch details for ${company}:`, e.message);
+        continue;
       }
 
       // 3. STRICT BATCH & ROLE ELIGIBILITY CHECK
       const isBatchEligible = isDriveStrictlyEligibleForBatch(roleType, pageText, pageTitle, cfg.graduationYear);
       const roleMatches = cfg.watchRoles.includes(roleType) || cfg.watchRoles.includes('ALL');
 
-      if (isBatchEligible && roleMatches) {
-        const jobData = {
-          company,
-          roleType,
-          designation: designation || roleType,
-          deadline: deadlineStr,
-          postedOn,
-          ctc: ctcOrStipend,
-          link: fullInfoUrl,
-          graduationYear: cfg.graduationYear,
-        };
+      if (!isBatchEligible || !roleMatches) {
+        markJob(jobId, { company, roleType, isBatchEligible, skipped: true });
+        continue;
+      }
 
-        console.log(`[MATCH] Active eligible opening: [${roleType}] ${company} (Deadline: ${deadlineStr})`);
+      const startsAt = parsePortalDateTime(pageText, 'Starts From');
+      const endsAt = parsePortalDateTime(pageText, 'Ends On') || fallbackDeadlineDate;
+
+      const timing = evaluateJobTiming({
+        startsAt,
+        endsAt,
+        now,
+        lookbackMinutes: cfg.lookbackMinutes,
+        reminderHours: cfg.reminderBeforeEndHours,
+        existingRecord: existing,
+      });
+
+      if (timing.isExpired) {
+        markJob(jobId, { company, deadline: deadlineStr, endsAt: endsAt?.toISOString(), expired: true });
+        continue;
+      }
+
+      const jobData = {
+        company,
+        roleType,
+        designation: designation || roleType,
+        deadline: deadlineStr,
+        postedOn,
+        ctc: ctcOrStipend,
+        link: fullInfoUrl,
+        graduationYear: cfg.graduationYear,
+        startsAt: startsAt ? startsAt.toISOString() : null,
+        endsAt: endsAt ? endsAt.toISOString() : null,
+      };
+
+      // A) New job alert (Starts From within past LOOKBACK_MINUTES)
+      if (timing.shouldAlertNew) {
+        console.log(`[MATCH:NEW] [${roleType}] ${company} (Starts From: ${formatIST(startsAt)})`);
         newEligibleJobs.push(jobData);
-        markJobSeen(jobId, jobData);
+        markJob(jobId, { ...jobData, notifiedNew: true, notifiedNewAt: now.toISOString() });
 
-        await sendNtfyAlert({
+        await sendDualAlert({
           ntfyTopic: cfg.ntfyTopic,
           portalUrl: cfg.portalUrl,
           title: `Active ${roleType} Opening: ${company}`,
+          emailSubject: `[New ${roleType} Eligible Job] ${company}`,
           message: [
             `Company: ${company}`,
             designation ? `Role: ${designation}` : null,
             `Type: ${roleType}`,
             ctcOrStipend ? `Compensation: ${ctcOrStipend}` : null,
-            `Deadline: ${deadlineStr}`,
+            startsAt ? `Starts From: ${formatIST(startsAt)}` : null,
+            endsAt ? `Ends On: ${formatIST(endsAt)}` : `Deadline: ${deadlineStr}`,
             `Eligible Batch: ${cfg.graduationYear}`,
           ].filter(Boolean).join('\n'),
           url: fullInfoUrl,
           priority: '5',
         });
-      } else {
-        markJobSeen(jobId, { company, roleType, isBatchEligible, skipped: true });
+      }
+
+      // B) 4-hour-before-Ends-On confirmation reminder ("Applied ???")
+      if (timing.shouldRemindDeadline) {
+        console.log(`[MATCH:4H_REMINDER] [${roleType}] ${company} (Ends On: ${formatIST(endsAt)})`);
+        remindedJobs.push(jobData);
+        markJob(jobId, { ...jobData, reminded4h: true, reminded4hAt: now.toISOString() });
+
+        await sendDualAlert({
+          ntfyTopic: cfg.ntfyTopic,
+          portalUrl: cfg.portalUrl,
+          title: `Applied ??? ${company} closes in ~${cfg.reminderBeforeEndHours}h`,
+          emailSubject: `[Applied ???] ${company} (${roleType}) closes in ~${cfg.reminderBeforeEndHours} hours`,
+          message: [
+            `Confirmation Check: Have you applied to ${company}?`,
+            designation ? `Role: ${designation}` : null,
+            `Type: ${roleType}`,
+            `Ends On: ${formatIST(endsAt)}`,
+            `Eligible Batch: ${cfg.graduationYear}`,
+            `If you already applied, ignore this reminder. Otherwise apply before the deadline!`,
+          ].filter(Boolean).join('\n'),
+          url: fullInfoUrl,
+          priority: '5',
+        });
       }
     }
 
-    console.log(`[SUMMARY] Finished check. ${newEligibleJobs.length} eligible openings, ${newNotices.length} new notices notified.`);
+    console.log(
+      `[SUMMARY] Finished check. ${newEligibleJobs.length} new eligible, ${remindedJobs.length} 4h-reminders, ${newNotices.length} notices.`
+    );
     return {
       success: true,
       newEligibleCount: newEligibleJobs.length,
+      reminded4hCount: remindedJobs.length,
       newNoticesCount: newNotices.length,
       eligibleJobs: newEligibleJobs,
+      remindedJobs,
       persistenceMode,
     };
   } catch (err) {

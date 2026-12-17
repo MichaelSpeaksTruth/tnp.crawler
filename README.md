@@ -21,8 +21,8 @@ This project provides a universal, serverless monitoring engine that acts as a c
 ```text
 +-----------------------------------------------------------------------------------+
 |                        SCHEDULING & TRIGGER LAYER (Serverless)                    |
-|         UptimeRobot HTTP Ping (Every 5 Minutes -> GET /api/check on Vercel)       |
-|         [Built-in Silence Hours: 01:00 AM to 04:00 AM IST Auto-Skipped]           |
+|         UptimeRobot HTTP Ping (Every 10 Minutes -> GET /api/check on Vercel)      |
+|         [24/7 Uniform Execution — Starts From Window + 4h Deadline Reminders]     |
 +------------------------------------------+----------------------------------------+
                                            |
                                            v
@@ -140,14 +140,13 @@ This is the recommended deployment method. Vercel Hobby hosts the serverless scr
 
 ---
 
-## 5. Execution Schedules and Silence Hours
+## 5. Execution Schedule & Time-Window Algorithm
 
-### 5.1. Active vs. Silence Hours (IST)
-Because UptimeRobot's free tier pings continuously every 5 minutes, `/api/check` enforces silence hours in code using IST (`Asia/Kolkata`):
+### 5.1. 24/7 Uniform Monitoring (`Starts From` & `Ends On`)
+UptimeRobot triggers `/api/check` uniformly **24/7 every 10 minutes** (no overnight silence gap), using a `LOOKBACK_MINUTES=15` overlap window to prevent missed postings from cron jitter:
 
-- **Active Window**: `04:00 AM` to `01:00 AM` IST — triggers a full portal check and sends `ntfy.sh` push alerts for new eligible drives and notices.
-- **Silence Window**: `01:00 AM` to `04:00 AM` IST — immediately returns HTTP `200 OK` (`{ "triggered": false, "skipped": true }`) without hitting the institutional portal, keeping UptimeRobot green.
-- **Manual Override**: Append `?force=true` to `/api/check` to run a manual check during silence hours.
+- **New Eligible Job Alert (`Starts From`)**: Fires when an eligible drive's `Starts From` timestamp (`DD-MM-YYYY [HH:MM AM/PM]` IST) falls within `[now - 15m, now]`.
+- **Pre-Deadline Confirmation (`Ends On - 4h`)**: Fires once when an active eligible drive enters `[Ends On - 4h, Ends On - 3h45m]`, sending an `"Applied ???"` confirmation via **ntfy.sh** and **Email** (when Gmail/SMTP or Resend credentials are configured).
 
 ---
 
@@ -182,8 +181,8 @@ npm start
 
 ### 6.3. Health and Webhook Endpoints
 Both the Vercel serverless deployment and local `npm start` expose:
-- `GET /`: Returns service health, IST timestamp, silence-window status, active persistence mode, and counts of tracked opportunities and notices.
-- `GET /api/check` (also accepts `HEAD` and `POST`): Triggers an immediate scraping cycle unless `01:00 – 04:00 IST` silence hours are active (override with `?force=true`). Ideal for UptimeRobot 5-minute monitoring.
+- `GET /`: Returns service health, IST timestamp, schedule mode, active persistence mode, email status, and counts of tracked opportunities and notices.
+- `GET /api/check` (also accepts `HEAD` and `POST`): Triggers an immediate 24/7 scraping cycle. Ideal for UptimeRobot 10-minute monitoring.
 
 ---
 
@@ -204,7 +203,7 @@ To adapt this framework for another university placement portal:
 ## 8. Security and Compliance
 
 - **No Credential Exposure**: Credentials are never hardcoded or committed to git. They are managed exclusively through environment variables or GitHub encrypted secrets.
-- **Respectful Crawling**: The engine completes its inspection in a few seconds, automatically pauses during `01:00 – 04:00 IST` silence hours, and skips already-evaluated listings via the deduplication ledger.
+- **Respectful Crawling**: The engine completes its inspection in a few seconds and skips non-eligible or expired listings via portal pre-filtering and the deduplication ledger.
 - **Sanitized State Storage**: `seen_jobs.json` records only public identifiers, company titles, and review timestamps. No personal student records or passwords are saved to disk.
 
 ---
